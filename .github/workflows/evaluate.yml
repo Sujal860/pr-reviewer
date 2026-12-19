@@ -1,0 +1,37 @@
+name: Evaluate
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Number of cases to run
+        default: "26"
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet -r requirements.txt
+      - name: Build the sandbox image
+        run: docker build --quiet -t pr-reviewer-sandbox sandbox/
+      - name: Run the evaluation
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          LIMIT: ${{ inputs.limit }}
+        run: /tmp/venv/bin/python eval/evaluate.py --limit "$LIMIT"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: eval-results
+          path: eval/results.json
