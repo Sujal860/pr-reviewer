@@ -1,13 +1,16 @@
-"""Block 5: the proof. The test must pass on base and fail on head, inside Docker."""
-import json
-import os
+"""Step 5: the proof. The test must pass on base and fail on head, inside Docker."""
+import posixpath
 import subprocess
 import tempfile
 from pathlib import Path
 
-OUT = Path("out")
-IMAGE = "pr-reviewer-sandbox"
+from languages import BUILD_FAILED, LANGUAGES
+
 REPEATS = 2  # run twice so a flaky test is not reported as a bug
+
+
+def image_name(language):
+    return f"pr-reviewer-{language}"
 
 
 def export(commit, folder):
@@ -16,69 +19,45 @@ def export(commit, folder):
     subprocess.run(["tar", "-x", "-C", folder], input=archive.stdout, check=True)
 
 
-def run_test(code_dir, test_dir):
+def run_test(language, code_dir, test_dir, folder):
+    script = ("mkdir -p /tmp/work && cp -r /code/. /tmp/work && cd /tmp/work || exit 90\n"
+              + LANGUAGES[language].script(folder))
     command = [
         "docker", "run", "--rm",
-        "--network", "none",                      # no internet
-        "--read-only", "--tmpfs", "/tmp",         # cannot change the image
+        "--network", "none",                          # no internet
+        "--read-only", "--tmpfs", "/tmp:rw,exec,size=1g",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
-        "--memory", "512m", "--cpus", "1", "--pids-limit", "128",
-        "--user", "65534:65534",                  # "nobody", not root
+        "--memory", "2g", "--cpus", "2", "--pids-limit", "256",
+        "--user", "65534:65534",                      # "nobody", not root
+        "-e", "HOME=/tmp", "-e", "GOCACHE=/tmp/gocache", "-e", "GOPROXY=off", "-e", "GOTOOLCHAIN=local",
         "-v", f"{code_dir}:/code:ro",
         "-v", f"{test_dir}:/tests:ro",
-        "-w", "/tests",
-        IMAGE,
-        "timeout", "-s", "KILL", "60",            # stops infinite loops
-        # -I: PR files cannot shadow pytest itself during startup.
-        "python", "-I", "-B", "-m", "pytest", "-q", "--tb=short",
-        "-p", "no:cacheprovider", "-c", "/dev/null", "--rootdir=/tests",
-        "-o", "pythonpath=/code /code/src",
-        "/tests/test_generated.py",
+        image_name(language),
+        "timeout", "-s", "KILL", "120", "bash", "-c", script,
     ]
-    done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=180)
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=200)
+    except subprocess.TimeoutExpired:
+        return 124, "timed out"
     return done.returncode, (done.stdout + done.stderr)[-4000:]
 
 
-def judge(base_dir, head_dir, test_code):
-    """Return (proven, reason)."""
+def judge(language, path, base_dir, head_dir, test_code):
+    """Return (verdict, output). Verdicts: proven, bad_test, not_reproduced."""
+    lang = LANGUAGES[language]
+    folder = posixpath.dirname(path) or "."
     with tempfile.TemporaryDirectory() as tests:
-        os.chmod(tests, 0o755)  # the "nobody" user must be able to read it
-        Path(tests, "test_generated.py").write_text(test_code)
+        Path(tests).chmod(0o755)  # the "nobody" user must be able to read it
+        Path(tests, lang.test_name).write_text(test_code)
         for attempt in range(REPEATS):
-            for label, folder in (("base", base_dir), ("head", head_dir)):
-                status, output = run_test(folder, tests)
-                print(f"--- {label}, run {attempt + 1}: exit {status}")
+            for side, code_dir in (("base", base_dir), ("head", head_dir)):
+                status, output = run_test(language, code_dir, tests, folder)
+                print(f"--- {side}, run {attempt + 1}: exit {status}")
                 for line in output.splitlines():
-                    print("|", line)
-                if label == "base" and (status != 0 or " passed" not in output or " skipped" in output):
-                    return False, "test does not pass on base"
-                if label == "head" and (status != 1 or " failed" not in output):
-                    return False, "test does not fail on head"
-                if label == "head" and ("ModuleNotFoundError" in output or "ImportError" in output):
-                    return False, "head failed on an import, not on behaviour"
-    return True, "passes on base, fails on head"
-
-
-def main():
-    context = json.loads((OUT / "context.json").read_text())
-    analysis = json.loads((OUT / "analysis.json").read_text())
-    test_file = OUT / "test_generated.py"
-    proven, reason, code = False, "no test", ""
-    if test_file.exists():
-        code = test_file.read_text()
-        with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as head:
-            for commit, folder in ((context["base"], base), (context["head"], head)):
-                os.chmod(folder, 0o755)
-                export(commit, folder)
-            proven, reason = judge(base, head, code)
-    result = {
-        "proven": proven, "reason": reason, "test_code": code,
-        **{k: analysis[k] for k in ("file", "function", "explanation")},
-    }
-    (OUT / "result.json").write_text(json.dumps(result))
-    print(f"Proven: {proven} ({reason})")
-
-
-if __name__ == "__main__":
-    main()
+                    print("|", line)  # the prefix stops GitHub reading "::" lines as commands
+                if side == "base" and not lang.passed(status, output):
+                    return "bad_test", output
+                if side == "head" and (status == BUILD_FAILED or not lang.failed(status, output)):
+                    return "not_reproduced", output
+    return "proven", ""

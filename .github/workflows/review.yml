@@ -1,0 +1,92 @@
+# The plug-in. Other repositories call this file; they copy no code.
+name: Proven PR review
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: Gemini model name (empty = default)
+        type: string
+        default: ""
+      max-bugs:
+        description: Most suspects to test per run (1 to 5)
+        type: number
+        default: 3
+    secrets:
+      GEMINI_API_KEY:
+        required: true
+
+jobs:
+  review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: target
+    steps:
+      # The repository being reviewed, at the BASE commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      # The reviewer's own code. A pull request cannot change it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tool
+          persist-credentials: false
+      - name: Collect the diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "REVIEW_OUT=$RUNNER_TEMP/review" >> "$GITHUB_ENV"
+          REVIEW_OUT="$RUNNER_TEMP/review" python3 "$GITHUB_WORKSPACE/tool/reviewer/diff.py"
+      - name: Build the sandbox (no API key here)
+        run: python3 "$GITHUB_WORKSPACE/tool/reviewer/prepare.py"
+      - name: Install the reviewer
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet -r "$GITHUB_WORKSPACE/tool/reviewer/requirements.txt"
+      - name: Find bugs and prove them
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ inputs.model }}
+          MAX_BUGS: ${{ inputs.max-bugs }}
+        run: /tmp/venv/bin/python "$GITHUB_WORKSPACE/tool/reviewer/review.py"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: review-result
+          path: ${{ runner.temp }}/review/result.json
+
+  # A separate job: it can write to the PR, but has no API key and runs no PR code.
+  comment:
+    needs: review
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: review-result
+          path: ${{ runner.temp }}/review
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: REVIEW_OUT="$RUNNER_TEMP/review" python3 reviewer/post.py

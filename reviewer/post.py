@@ -1,4 +1,4 @@
-"""Block 6: post a comment only for a proven bug, and keep just one comment per PR."""
+"""Step 6: post a comment only for a proven bug, and keep just one comment per PR."""
 import json
 import os
 import re
@@ -17,26 +17,32 @@ def clean(text, limit=800):
     return text.replace("@", "@\u200b").replace("://", ":\u200b//")
 
 
-def build_comment(result, head_sha):
-    code = result["test_code"]
+def section(bug, head_sha):
+    code = bug["test_code"]
     # The fence must be longer than any run of backticks inside the code.
     longest = max((len(m) for m in re.findall(r"`+", code)), default=0)
     fence = "`" * max(3, longest + 1)
-    return "\n".join([
-        MARKER,
-        "### Possible bug, shown by a failing test",
-        f"**Where:** {clean(result['file'], 200)}, {clean(result['function'], 100)}",
+    return [
+        f"**Where:** {clean(bug['file'], 200)}, {clean(bug['function'], 100)}",
         "",
-        clean(result["explanation"]),
+        clean(bug["explanation"]),
         "",
         f"This test passes before the change and fails at `{head_sha[:7]}`:",
         "",
-        f"{fence}python",
+        f"{fence}{bug['language']}",
         code.rstrip(),
         fence,
         "",
-        "_The behaviour change may be intended. If it is, ignore this._",
-    ])
+    ]
+
+
+def build_comment(result, head_sha):
+    count = len(result["proven"])
+    lines = [MARKER, f"### {count} possible bug{'s' if count > 1 else ''}, shown by a failing test"]
+    for bug in result["proven"]:
+        lines += section(bug, head_sha)
+    lines.append("_A behaviour change may be intended. If it is, ignore this._")
+    return "\n".join(lines)
 
 
 def api(method, path, body=None, extra=()):
@@ -58,12 +64,12 @@ def find_comment(repo, number):
 
 
 def main():
-    result = json.loads(Path("out/result.json").read_text())
+    result = json.loads(Path(os.environ.get("REVIEW_OUT", "out"), "result.json").read_text())
     repo, number, head = os.environ["REPO"], os.environ["PR_NUMBER"], os.environ["HEAD_SHA"]
     existing = find_comment(repo, number)
     if result["proven"]:
         body = build_comment(result, head)
-    elif existing:
+    elif existing and not result["incomplete"]:
         body = f"{MARKER}\nNo bug could be proven at `{head[:7]}`. The earlier report may be out of date."
     else:
         print("Nothing proven, staying quiet")

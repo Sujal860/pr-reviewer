@@ -5,7 +5,7 @@ on:
     inputs:
       limit:
         description: Number of cases to run
-        default: "26"
+        default: "36"
 
 permissions:
   contents: read
@@ -21,9 +21,7 @@ jobs:
       - name: Install dependencies
         run: |
           python3 -m venv /tmp/venv
-          /tmp/venv/bin/pip install --quiet -r requirements.txt
-      - name: Build the sandbox image
-        run: docker build --quiet -t pr-reviewer-sandbox sandbox/
+          /tmp/venv/bin/pip install --quiet -r reviewer/requirements.txt
       - name: Run the evaluation
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}

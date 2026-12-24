@@ -1,47 +1,31 @@
-"""Block 3: ask Gemini whether the change introduced a logic bug."""
-import json
-from pathlib import Path
-
+"""Step 3: ask Gemini for the most likely bugs."""
 from llm import as_data, ask
 
-OUT = Path("out")
 SCHEMA = {
     "type": "object",
-    "properties": {
-        "has_bug": {"type": "boolean"},
-        "file": {"type": "string"},
-        "function": {"type": "string"},
-        "explanation": {"type": "string"},
-        "trigger_input": {"type": "string"},
-    },
-    "required": ["has_bug", "file", "function", "explanation", "trigger_input"],
+    "properties": {"bugs": {"type": "array", "items": {
+        "type": "object",
+        "properties": {name: {"type": "string"} for name in ("file", "function", "explanation", "trigger_input")},
+        "required": ["file", "function", "explanation", "trigger_input"],
+    }}},
+    "required": ["bugs"],
 }
-TASK = """Find the single most likely LOGIC bug that this change introduces:
-behaviour that was correct before and is wrong now. Ignore style, typing and
-missing features. If you are not fairly sure, set has_bug to false.
-trigger_input is a concrete input where old and new code behave differently.
+TASK = """List up to {limit} distinct bugs that this change introduces, most likely first:
+behaviour that was correct before and is wrong now. Go through each changed line and consider:
+boundaries and off-by-one; empty, zero, negative, null or very large input; wrong operator or
+precedence; removed checks and error handling; changed defaults and return values; mutation of
+arguments and shared state; ordering; type conversion and integer overflow; memory safety and
+resource release. Ignore style and missing features. Do not invent bugs: an empty list is fine.
+trigger_input is a concrete input where old and new code differ.
 explanation is at most three plain sentences.
 """
 
 
-def analyze(context):
-    none = {"has_bug": False, "file": "", "function": "", "explanation": "", "trigger_input": "", "tokens": 0}
+def analyze(context, limit=3):
+    """Return (list of suspects, tokens used)."""
     if not context["files"]:
-        return none
-    result, tokens = ask(f"{TASK}\n{as_data(context)}", SCHEMA)
-    result["tokens"] = tokens
-    # Never trust model output blindly: the file must be one we actually sent.
-    if result["file"] not in [f["path"] for f in context["files"]]:
-        result["has_bug"] = False
-    return result
-
-
-def main():
-    context = json.loads((OUT / "context.json").read_text())
-    result = analyze(context)
-    (OUT / "analysis.json").write_text(json.dumps(result))
-    print(json.dumps(result, indent=2))  # JSON escapes newlines, safe to log
-
-
-if __name__ == "__main__":
-    main()
+        return [], 0
+    result, tokens = ask(f"{TASK.format(limit=limit)}\n{as_data(context)}", SCHEMA)
+    paths = {f["path"] for f in context["files"]}
+    # Never trust model output blindly: each file must be one we actually sent.
+    return [b for b in result["bugs"] if b["file"] in paths][:limit], tokens

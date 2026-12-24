@@ -1,4 +1,4 @@
-"""20 seeded bugs and 6 behaviour-preserving changes.
+"""Seeded bugs and behaviour-preserving changes: 26 in Python, 10 in other languages.
 
 probe is only used to check the dataset itself; the model never sees it,
 and never sees the case name.
@@ -74,3 +74,39 @@ CASES = [
     case("ok_join", False, f("csv(xs)", "s = ''", "for i, x in enumerate(xs):", "    if i:", "        s += ','", "    s += str(x)", "return s"),
          f("csv(xs)", "return ','.join(str(x) for x in xs)"), "csv([1,2])"),
 ]
+
+
+def pair(language, bug_before, bug_after, ok_before, ok_after):
+    base = {"language": language, "probe": None}
+    CASES.append({**base, "name": f"{language}_bug", "is_bug": True, "before": bug_before, "after": bug_after})
+    CASES.append({**base, "name": f"{language}_ok", "is_bug": False, "before": ok_before, "after": ok_after})
+
+
+for c in CASES:
+    c["language"] = "python"
+
+pair("javascript",
+     "export function isAdult(age) {\n  return age >= 18;\n}\n",
+     "export function isAdult(age) {\n  return age > 18;\n}\n",
+     "export function square(x) {\n  return x * x;\n}\n",
+     "export function square(x) {\n  return x ** 2;\n}\n")
+pair("java",
+     "public class Utils {\n    public static int sum(int[] a) {\n        int s = 0;\n        for (int i = 0; i < a.length; i++) s += a[i];\n        return s;\n    }\n}\n",
+     "public class Utils {\n    public static int sum(int[] a) {\n        int s = 0;\n        for (int i = 1; i < a.length; i++) s += a[i];\n        return s;\n    }\n}\n",
+     "public class Utils {\n    public static int max(int a, int b) {\n        if (a > b) return a;\n        return b;\n    }\n}\n",
+     "public class Utils {\n    public static int max(int a, int b) {\n        return Math.max(a, b);\n    }\n}\n")
+pair("c",
+     "int last(const int *a, int n) {\n    return a[n - 1];\n}\n",
+     "int last(const int *a, int n) {\n    return a[n];\n}\n",
+     "int twice(int x) {\n    return x * 2;\n}\n",
+     "int twice(int x) {\n    return x + x;\n}\n")
+pair("cpp",
+     "#include <vector>\nint countPositive(const std::vector<int>& v) {\n    int c = 0;\n    for (int x : v) if (x > 0) c++;\n    return c;\n}\n",
+     "#include <vector>\nint countPositive(const std::vector<int>& v) {\n    int c = 0;\n    for (int x : v) if (x >= 0) c++;\n    return c;\n}\n",
+     "int sign(int x) {\n    if (x > 0) return 1;\n    if (x < 0) return -1;\n    return 0;\n}\n",
+     "int sign(int x) {\n    return (x > 0) - (x < 0);\n}\n")
+pair("go",
+     "package utils\n\nfunc Clamp(x, hi int) int {\n\tif x > hi {\n\t\treturn hi\n\t}\n\treturn x\n}\n",
+     "package utils\n\nfunc Clamp(x, hi int) int {\n\tif x > hi {\n\t\treturn x\n\t}\n\treturn x\n}\n",
+     "package utils\n\nfunc Double(x int) int {\n\treturn x * 2\n}\n",
+     "package utils\n\nfunc Double(x int) int {\n\treturn x + x\n}\n")
